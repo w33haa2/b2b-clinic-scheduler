@@ -6,6 +6,7 @@ use App\Models\ClinicUser;
 use App\Models\Patient;
 use App\Models\PatientFormField;
 use App\Models\PatientFormInvitation;
+use App\Models\PatientFormSection;
 use Inertia\Testing\AssertableInertia as Assert;
 
 /*
@@ -16,7 +17,8 @@ use Inertia\Testing\AssertableInertia as Assert;
 
 test('an open link shows the clinic form, grouped into its sections', function () {
     $clinic = Clinic::factory()->create(['name' => 'Demo Clinic']);
-    PatientFormField::factory()->for($clinic)->create(['key' => 'allergies', 'label' => 'Allergies', 'section' => 'Medical']);
+    $medical = PatientFormSection::factory()->for($clinic)->create(['name' => 'Medical', 'position' => 3]);
+    PatientFormField::factory()->for($clinic)->inSection($medical)->create(['key' => 'allergies', 'label' => 'Allergies']);
     PatientFormInvitation::factory()->for($clinic)->withToken('open-token')->create(['name' => 'Ana Reyes']);
 
     $this->get(route('patient-form.show', 'open-token'))
@@ -29,7 +31,12 @@ test('an open link shows the clinic form, grouped into its sections', function (
             // Personal details, Contact, Notes, and the clinic's own Medical.
             ->has('form.sections', 4)
             ->where('form.sections.0.name', 'Personal details')
-            ->where('form.sections.3.name', 'Medical'));
+            ->where('form.sections.3.name', 'Medical')
+            // A plain list, not a resource Inertia has wrapped in "data":
+            // the page renders it with v-for, and an object renders once.
+            ->has('form.sections.3.fields', 1)
+            ->where('form.sections.3.fields.0.key', 'allergies')
+            ->where('form.sections.3.fields.0.width', 'full'));
 });
 
 test('a patient fills the form in and the record is created', function () {

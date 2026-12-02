@@ -7,46 +7,34 @@ import {
     GripVertical,
     Lock,
     MoreHorizontal,
-    Pencil,
     Plus,
     Printer,
     RotateCcw,
+    Settings2,
+    SquarePlus,
     Trash2,
 } from '@lucide/vue';
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onMounted, ref, watch } from 'vue';
 import { toast } from 'vue-sonner';
 import ActivityLogList from '@/components/activity/ActivityLogList.vue';
 import ConfirmDialog from '@/components/ConfirmDialog.vue';
 import EmptyState from '@/components/EmptyState.vue';
-import DatePicker from '@/components/form/DatePicker.vue';
+import FormField from '@/components/FormField.vue';
 import PageHeader from '@/components/PageHeader.vue';
-import FormFieldDialog from '@/components/patients/FormFieldDialog.vue';
+import DynamicFormField from '@/components/patients/DynamicFormField.vue';
+import FormFieldPanel from '@/components/patients/FormFieldPanel.vue';
 import FormImportWizard from '@/components/patients/FormImportWizard.vue';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import {
-    Card,
-    CardContent,
-    CardDescription,
-    CardHeader,
-    CardTitle,
-} from '@/components/ui/card';
-import { Checkbox } from '@/components/ui/checkbox';
+import { Card } from '@/components/ui/card';
 import {
     DropdownMenu,
     DropdownMenuContent,
     DropdownMenuItem,
+    DropdownMenuSeparator,
     DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { Input } from '@/components/ui/input';
-import { Label } from '@/components/ui/label';
-import {
-    Select,
-    SelectContent,
-    SelectItem,
-    SelectTrigger,
-    SelectValue,
-} from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Spinner } from '@/components/ui/spinner';
 import {
@@ -64,6 +52,7 @@ import { useClinic } from '@/composables/useClinic';
 import { api, ApiError } from '@/lib/api';
 import { downloadFile } from '@/lib/download';
 import { formatDate, patientFormFieldTypeLabels } from '@/lib/format';
+import { widthClass } from '@/lib/patientForm';
 import { cn } from '@/lib/utils';
 import { patientForm } from '@/routes/admin/clinics';
 import { index as activityIndex } from '@/routes/clinic/activity';
@@ -74,12 +63,18 @@ import {
     restore,
     usage,
 } from '@/routes/clinic/patient-form/fields';
+import {
+    destroy as destroySection,
+    store as storeSection,
+    update as updateSection,
+} from '@/routes/clinic/patient-form/sections';
 import type {
     ActivityLogPage,
     PatientForm as PatientFormDefinition,
     PatientFormField,
     PatientFormFieldType,
     PatientFormFieldUsage,
+    PatientFormSection,
     Wrapped,
 } from '@/types';
 
@@ -91,6 +86,17 @@ setLayoutProps({
 
 type Tab = 'form' | 'removed' | 'history';
 
+/**
+ * What the inspector on the right is editing. The canvas is the form itself,
+ * so there is always exactly one thing selected or nothing at all, and the
+ * panel follows it.
+ */
+type Selection =
+    | { kind: 'field'; id: number }
+    | { kind: 'section'; id: number }
+    | { kind: 'new-field'; sectionId: number; type: PatientFormFieldType }
+    | null;
+
 const canAddFields = computed(() => can('clinic.patient-form.fields.store'));
 const canEditFields = computed(() => can('clinic.patient-form.fields.update'));
 const canRemoveFields = computed(() =>
@@ -98,6 +104,15 @@ const canRemoveFields = computed(() =>
 );
 const canRestoreFields = computed(() =>
     can('clinic.patient-form.fields.restore'),
+);
+const canAddSections = computed(() =>
+    can('clinic.patient-form.sections.store'),
+);
+const canEditSections = computed(() =>
+    can('clinic.patient-form.sections.update'),
+);
+const canRemoveSections = computed(() =>
+    can('clinic.patient-form.sections.destroy'),
 );
 const canReorder = computed(() => can('clinic.patient-form.reorder'));
 const canImport = computed(() => can('clinic.patient-form.extract.store'));
@@ -146,35 +161,512 @@ const {
 );
 
 /**
- * The live order, held locally so a drag redraws at once and rolls back if
+ * The live layout, held locally so a drag redraws at once and rolls back if
  * the API refuses it.
  */
-const fields = ref<PatientFormField[]>([]);
+const sections = ref<PatientFormSection[]>([]);
+
+function adopt(form: PatientFormDefinition): void {
+    sections.value = form.sections.map((section) => ({
+        ...section,
+        fields: [...section.fields],
+    }));
+}
 
 watch(definition, (value) => {
-    fields.value = value ? [...value.data.fields] : [];
+    if (value) {
+        adopt(value.data);
+    }
 });
 
-/** Fields under the heading they are drawn beneath, in form order. */
-const sections = computed(() => {
-    const groups: Array<{ name: string; fields: PatientFormField[] }> = [];
+const fieldCount = computed(() =>
+    sections.value.reduce((total, section) => total + section.fields.length, 0),
+);
 
-    for (const field of fields.value) {
-        const group = groups.find(
-            (existing) => existing.name === field.section,
+// Selection. The canvas and the inspector are two views of the same thing.
+const selection = ref<Selection>(null);
+
+const selectedSection = computed(() => {
+    if (selection.value?.kind !== 'section') {
+        return null;
+    }
+
+    const id = selection.value.id;
+
+    return sections.value.find((section) => section.id === id) ?? null;
+});
+
+const selectedField = computed(() => {
+    if (selection.value?.kind !== 'field') {
+        return null;
+    }
+
+    const id = selection.value.id;
+
+    return (
+        sections.value
+            .flatMap((section) => section.fields)
+            .find((field) => field.id === id) ?? null
+    );
+});
+
+const editingField = computed(
+    () =>
+        selection.value?.kind === 'field' ||
+        selection.value?.kind === 'new-field',
+);
+
+/** Where a question added from the palette lands. */
+const targetSectionId = computed(() => {
+    if (selection.value?.kind === 'new-field') {
+        return selection.value.sectionId;
+    }
+
+    return (
+        selectedField.value?.section_id ??
+        selectedSection.value?.id ??
+        sections.value[0]?.id ??
+        null
+    );
+});
+
+const newFieldType = computed<PatientFormFieldType | undefined>(() =>
+    selection.value?.kind === 'new-field' ? selection.value.type : undefined,
+);
+
+function selectField(field: PatientFormField): void {
+    selection.value = { kind: 'field', id: field.id };
+}
+
+function selectSection(section: PatientFormSection): void {
+    selection.value = { kind: 'section', id: section.id };
+}
+
+function addQuestion(
+    sectionId: number | null,
+    type: PatientFormFieldType = 'TEXT',
+): void {
+    const section = sectionId ?? sections.value[0]?.id;
+
+    if (section === undefined) {
+        return;
+    }
+
+    selection.value = { kind: 'new-field', sectionId: section, type };
+}
+
+/** The palette, so a question can be started as the type it wants to be. */
+const paletteTypes = Object.entries(patientFormFieldTypeLabels) as Array<
+    [PatientFormFieldType, string]
+>;
+
+// Dragging. A field can move within or between sections; a section moves as
+// a whole, carrying its questions. What is being dragged travels in the
+// drag's own payload, so a drop never has to trust component state.
+const sectionPrefix = 'section:';
+const draggingFieldId = ref<number | null>(null);
+const draggingSectionId = ref<number | null>(null);
+const reordering = ref(false);
+
+/**
+ * Send the whole layout: the order of the sections, and the order of the
+ * fields inside each. The API writes one activity entry for the move.
+ */
+async function persistLayout(next: PatientFormSection[]): Promise<void> {
+    const previous = sections.value;
+
+    sections.value = next;
+    reordering.value = true;
+
+    try {
+        const response = await api.put<Wrapped<PatientFormDefinition>>(
+            reorder.url(clinicId.value),
+            {
+                sections: next.map((section, position) => ({
+                    id: section.id,
+                    position,
+                })),
+                order: next.flatMap((section) =>
+                    section.fields.map((field, position) => ({
+                        id: field.id,
+                        position,
+                        section_id: section.id,
+                    })),
+                ),
+            },
         );
+        adopt(response.data);
+    } catch (error) {
+        sections.value = previous;
+        toast.error(
+            error instanceof ApiError
+                ? error.firstMessage
+                : 'Could not save the new layout.',
+        );
+    } finally {
+        reordering.value = false;
+    }
+}
 
-        if (group) {
-            group.fields.push(field);
-        } else {
-            groups.push({ name: field.section, fields: [field] });
+/** A copy of the layout that is safe to splice. */
+function draft(): PatientFormSection[] {
+    return sections.value.map((section) => ({
+        ...section,
+        fields: [...section.fields],
+    }));
+}
+
+function locate(
+    layout: PatientFormSection[],
+    fieldId: number,
+): { section: number; index: number } | null {
+    for (const [section, group] of layout.entries()) {
+        const index = group.fields.findIndex((field) => field.id === fieldId);
+
+        if (index !== -1) {
+            return { section, index };
         }
     }
 
-    return groups;
+    return null;
+}
+
+/** Firefox only starts a drag once the event carries some data. */
+function startFieldDrag(event: DragEvent, field: PatientFormField): void {
+    if (!canReorder.value || !event.dataTransfer) {
+        event.preventDefault();
+
+        return;
+    }
+
+    draggingFieldId.value = field.id;
+    draggingSectionId.value = null;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(field.id));
+}
+
+function startSectionDrag(event: DragEvent, section: PatientFormSection): void {
+    if (!canReorder.value || !event.dataTransfer) {
+        event.preventDefault();
+
+        return;
+    }
+
+    draggingSectionId.value = section.id;
+    draggingFieldId.value = null;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', `${sectionPrefix}${section.id}`);
+}
+
+/**
+ * What a drop is carrying. Normally the drag that is still in flight; the
+ * drag's own payload is the fallback, because `dragend` clears the refs and
+ * is not guaranteed to arrive after `drop`.
+ */
+function dragged(
+    event: DragEvent,
+): { field: number } | { section: number } | null {
+    if (draggingSectionId.value !== null) {
+        return { section: draggingSectionId.value };
+    }
+
+    if (draggingFieldId.value !== null) {
+        return { field: draggingFieldId.value };
+    }
+
+    const payload = event.dataTransfer?.getData('text/plain') ?? '';
+
+    if (payload.startsWith(sectionPrefix)) {
+        const id = Number(payload.slice(sectionPrefix.length));
+
+        return Number.isInteger(id) ? { section: id } : null;
+    }
+
+    const id = Number(payload);
+
+    return payload !== '' && Number.isInteger(id) ? { field: id } : null;
+}
+
+function dropOnField(event: DragEvent, target: PatientFormField): void {
+    const source = dragged(event);
+    draggingFieldId.value = null;
+    draggingSectionId.value = null;
+
+    if (!canReorder.value || source === null || !('field' in source)) {
+        return;
+    }
+
+    const sourceId = source.field;
+
+    if (sourceId === target.id) {
+        return;
+    }
+
+    const layout = draft();
+    const from = locate(layout, sourceId);
+    const to = locate(layout, target.id);
+
+    if (!from || !to) {
+        return;
+    }
+
+    // Dropping onto a question takes its place, and its section with it.
+    const [moved] = layout[from.section].fields.splice(from.index, 1);
+    layout[to.section].fields.splice(to.index, 0, moved);
+
+    void persistLayout(layout);
+}
+
+/** Dropping on a heading, or on the space under one, appends to it. */
+function dropOnSection(event: DragEvent, target: PatientFormSection): void {
+    const source = dragged(event);
+    draggingSectionId.value = null;
+    draggingFieldId.value = null;
+
+    if (!canReorder.value || source === null) {
+        return;
+    }
+
+    if ('section' in source) {
+        moveSectionTo(source.section, target.id);
+
+        return;
+    }
+
+    const layout = draft();
+    const from = locate(layout, source.field);
+    const to = layout.findIndex((section) => section.id === target.id);
+
+    if (!from || to === -1 || from.section === to) {
+        return;
+    }
+
+    const [moved] = layout[from.section].fields.splice(from.index, 1);
+    layout[to].fields.push(moved);
+
+    void persistLayout(layout);
+}
+
+function moveSectionTo(sourceId: number, targetId: number): void {
+    if (sourceId === targetId) {
+        return;
+    }
+
+    const layout = draft();
+    const from = layout.findIndex((section) => section.id === sourceId);
+    const to = layout.findIndex((section) => section.id === targetId);
+
+    if (from === -1 || to === -1) {
+        return;
+    }
+
+    const [moved] = layout.splice(from, 1);
+    layout.splice(to, 0, moved);
+
+    void persistLayout(layout);
+}
+
+/** The same moves without a mouse, from the row's menu. */
+function nudgeField(field: PatientFormField, delta: number): void {
+    const layout = draft();
+    const at = locate(layout, field.id);
+
+    if (!at) {
+        return;
+    }
+
+    const [moved] = layout[at.section].fields.splice(at.index, 1);
+    const to = at.index + delta;
+
+    if (to < 0) {
+        // Off the top of a section is into the bottom of the one above.
+        const above = at.section - 1;
+
+        if (above < 0) {
+            return;
+        }
+
+        layout[above].fields.push(moved);
+    } else if (to > layout[at.section].fields.length) {
+        const below = at.section + 1;
+
+        if (below >= layout.length) {
+            return;
+        }
+
+        layout[below].fields.unshift(moved);
+    } else {
+        layout[at.section].fields.splice(to, 0, moved);
+    }
+
+    void persistLayout(layout);
+}
+
+function nudgeSection(section: PatientFormSection, delta: number): void {
+    const layout = draft();
+    const from = layout.findIndex((item) => item.id === section.id);
+    const to = from + delta;
+
+    if (from === -1 || to < 0 || to >= layout.length) {
+        return;
+    }
+
+    const [moved] = layout.splice(from, 1);
+    layout.splice(to, 0, moved);
+
+    void persistLayout(layout);
+}
+
+// Sections. A heading is created straight away and named in the inspector,
+// so the form takes shape before any question is written.
+const addingSection = ref(false);
+const sectionNameInput = ref<HTMLInputElement | null>(null);
+
+/** "New section", then "New section 2" — a name the form does not have yet. */
+function unusedSectionName(): string {
+    const taken = new Set(sections.value.map((section) => section.name));
+
+    if (!taken.has('New section')) {
+        return 'New section';
+    }
+
+    let suffix = 2;
+
+    while (taken.has(`New section ${suffix}`)) {
+        suffix += 1;
+    }
+
+    return `New section ${suffix}`;
+}
+
+async function addSection(): Promise<void> {
+    addingSection.value = true;
+
+    try {
+        const response = await api.post<Wrapped<PatientFormSection>>(
+            storeSection.url(clinicId.value),
+            { name: unusedSectionName() },
+        );
+
+        await refreshDefinition();
+        selection.value = { kind: 'section', id: response.data.id };
+        await nextTick();
+        sectionNameInput.value?.select();
+    } catch (error) {
+        toast.error(
+            error instanceof ApiError
+                ? error.firstMessage
+                : 'Could not add the section.',
+        );
+    } finally {
+        addingSection.value = false;
+    }
+}
+
+const sectionDraft = ref({ name: '', description: '' });
+const sectionError = ref<string | null>(null);
+const savingSection = ref(false);
+
+watch(selectedSection, (section) => {
+    sectionError.value = null;
+    sectionDraft.value = {
+        name: section?.name ?? '',
+        description: section?.description ?? '',
+    };
 });
 
-const sectionNames = computed(() => sections.value.map((group) => group.name));
+async function saveSection(): Promise<void> {
+    const section = selectedSection.value;
+
+    if (!section) {
+        return;
+    }
+
+    savingSection.value = true;
+    sectionError.value = null;
+
+    try {
+        await api.put(
+            updateSection.url({
+                clinic: clinicId.value,
+                patientFormSection: section.id,
+            }),
+            {
+                name: sectionDraft.value.name,
+                description: sectionDraft.value.description || null,
+            },
+        );
+        toast.success('Section saved.');
+        await refreshDefinition();
+    } catch (error) {
+        sectionError.value =
+            error instanceof ApiError
+                ? error.firstMessage
+                : 'Could not save the section.';
+    } finally {
+        savingSection.value = false;
+    }
+}
+
+// Removing a section never removes a question: they move to the heading
+// above. The prompt says so, because that is the part worth knowing.
+const removingSection = ref<PatientFormSection | null>(null);
+const removeSectionOpen = ref(false);
+const removeSectionProcessing = ref(false);
+
+function confirmRemoveSection(section: PatientFormSection): void {
+    removingSection.value = section;
+    removeSectionOpen.value = true;
+}
+
+const removeSectionDescription = computed(() => {
+    const section = removingSection.value;
+
+    if (!section) {
+        return '';
+    }
+
+    if (section.fields.length === 0) {
+        return 'This section is empty, so nothing moves.';
+    }
+
+    const index = sections.value.findIndex((item) => item.id === section.id);
+    const destination = sections.value[index === 0 ? 1 : index - 1];
+    const count = section.fields.length;
+
+    return `Its ${count} ${count === 1 ? 'question moves' : 'questions move'} to “${destination?.name}”. Nothing is deleted and no answers are lost.`;
+});
+
+async function removeSection(): Promise<void> {
+    const section = removingSection.value;
+
+    if (!section) {
+        return;
+    }
+
+    removeSectionProcessing.value = true;
+
+    try {
+        await api.delete(
+            destroySection.url({
+                clinic: clinicId.value,
+                patientFormSection: section.id,
+            }),
+        );
+        toast.success(`${section.name} removed. Its questions were kept.`);
+        removeSectionOpen.value = false;
+        selection.value = null;
+        await refreshDefinition();
+    } catch (error) {
+        toast.error(
+            error instanceof ApiError
+                ? error.firstMessage
+                : 'Could not remove the section.',
+        );
+    } finally {
+        removeSectionProcessing.value = false;
+    }
+}
 
 const { data: archived, refresh: refreshArchived } = useApiQuery<{
     data: PatientFormField[];
@@ -195,127 +687,7 @@ const { data: history, loading: historyLoading } = useApiQuery<ActivityLogPage>(
             : null,
 );
 
-// Editing
-const fieldDialogOpen = ref(false);
-const editing = ref<PatientFormField | null>(null);
 const importOpen = ref(false);
-
-function openField(field: PatientFormField | null): void {
-    editing.value = field;
-    fieldDialogOpen.value = true;
-}
-
-// Reordering
-const draggingId = ref<number | null>(null);
-const reordering = ref(false);
-
-/** Send the whole order; the API writes one activity entry for the move. */
-async function persistOrder(next: PatientFormField[]): Promise<void> {
-    const previous = fields.value;
-
-    fields.value = next;
-    reordering.value = true;
-
-    try {
-        const response = await api.put<Wrapped<PatientFormDefinition>>(
-            reorder.url(clinicId.value),
-            {
-                order: next.map((field, position) => ({
-                    id: field.id,
-                    position,
-                    section: field.section,
-                })),
-            },
-        );
-        fields.value = [...response.data.fields];
-    } catch (error) {
-        fields.value = previous;
-        toast.error(
-            error instanceof ApiError
-                ? error.firstMessage
-                : 'Could not save the new order.',
-        );
-    } finally {
-        reordering.value = false;
-    }
-}
-
-/** Firefox only starts a drag once the event carries some data. */
-function startDrag(event: DragEvent, field: PatientFormField): void {
-    if (!canReorder.value || !event.dataTransfer) {
-        event.preventDefault();
-
-        return;
-    }
-
-    draggingId.value = field.id;
-    event.dataTransfer.effectAllowed = 'move';
-    event.dataTransfer.setData('text/plain', String(field.id));
-}
-
-function dropOnField(target: PatientFormField): void {
-    const sourceId = draggingId.value;
-    draggingId.value = null;
-
-    if (sourceId === null || sourceId === target.id || !canReorder.value) {
-        return;
-    }
-
-    const next = [...fields.value];
-    const from = next.findIndex((field) => field.id === sourceId);
-    const to = next.findIndex((field) => field.id === target.id);
-
-    if (from === -1 || to === -1) {
-        return;
-    }
-
-    // Dropping onto a row takes that row's place, and its section with it.
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, { ...moved, section: target.section });
-
-    void persistOrder(next);
-}
-
-function dropOnSection(name: string): void {
-    const sourceId = draggingId.value;
-    draggingId.value = null;
-    const moving = fields.value.find((field) => field.id === sourceId);
-
-    if (!moving || !canReorder.value || moving.section === name) {
-        return;
-    }
-
-    const next = fields.value.filter((field) => field.id !== sourceId);
-    const last = next.reduce(
-        (position, field, index) => (field.section === name ? index : position),
-        -1,
-    );
-
-    next.splice(last + 1, 0, { ...moving, section: name });
-
-    void persistOrder(next);
-}
-
-/** The same move without a mouse: one step, taking on the neighbour's section. */
-function move(field: PatientFormField, delta: number): void {
-    const from = fields.value.findIndex((item) => item.id === field.id);
-    const to = from + delta;
-
-    if (from === -1 || to < 0 || to >= fields.value.length) {
-        return;
-    }
-
-    const next = [...fields.value];
-    const neighbourSection = next[to].section;
-    const [moved] = next.splice(from, 1);
-    next.splice(to, 0, { ...moved, section: neighbourSection });
-
-    void persistOrder(next);
-}
-
-function indexOf(field: PatientFormField): number {
-    return fields.value.findIndex((item) => item.id === field.id);
-}
 
 // Removal. Answers survive a removal, so the prompt names how many there are.
 const removing = ref<PatientFormField | null>(null);
@@ -390,6 +762,7 @@ async function remove(): Promise<void> {
 
         toast.success(`${field.label} removed. Its answers are kept.`);
         removeOpen.value = false;
+        selection.value = null;
         await refreshDefinition();
     } catch (error) {
         toast.error(
@@ -442,17 +815,6 @@ async function printBlank(): Promise<void> {
         printing.value = false;
     }
 }
-
-/** What the preview draws for the plain, single-line types. */
-function previewInputType(type: PatientFormFieldType): string {
-    return type === 'EMAIL'
-        ? 'email'
-        : type === 'PHONE'
-          ? 'tel'
-          : type === 'NUMBER'
-            ? 'number'
-            : 'text';
-}
 </script>
 
 <template>
@@ -461,7 +823,7 @@ function previewInputType(type: PatientFormFieldType): string {
     <div class="flex flex-1 flex-col gap-6 p-4 md:p-6">
         <PageHeader
             title="Patient form"
-            description="This defines what every patient record holds — the questions staff answer in the patient dialog, what the intake link asks for, and what the printable form prints. Built-in fields are real columns on the record, so the schedule, invoices and patient search read them by name."
+            description="Everything a patient record holds. Build it in sections: the canvas below is exactly what staff and patients see."
         >
             <template #actions>
                 <Button
@@ -470,7 +832,7 @@ function previewInputType(type: PatientFormFieldType): string {
                     @click="importOpen = true"
                 >
                     <FileUp />
-                    Import from a file
+                    Import
                 </Button>
                 <Button
                     variant="outline"
@@ -479,11 +841,16 @@ function previewInputType(type: PatientFormFieldType): string {
                 >
                     <Spinner v-if="printing" />
                     <Printer v-else />
-                    Print blank form
+                    Print blank
                 </Button>
-                <Button v-if="canAddFields" @click="openField(null)">
-                    <Plus />
-                    Add field
+                <Button
+                    v-if="canAddSections"
+                    :disabled="addingSection"
+                    @click="addSection"
+                >
+                    <Spinner v-if="addingSection" />
+                    <SquarePlus v-else />
+                    Add section
                 </Button>
             </template>
         </PageHeader>
@@ -492,345 +859,514 @@ function previewInputType(type: PatientFormFieldType): string {
             <TabsList>
                 <TabsTrigger value="form">Form</TabsTrigger>
                 <TabsTrigger value="removed">Removed</TabsTrigger>
-                <TabsTrigger v-if="canSeeHistory" value="history"
-                    >History</TabsTrigger
-                >
+                <TabsTrigger v-if="canSeeHistory" value="history">
+                    History
+                </TabsTrigger>
             </TabsList>
 
             <TabsContent value="form" class="mt-6">
-                <div class="grid gap-6 lg:grid-cols-2">
-                    <Card
-                        class="animate__animated animate__fadeInUp gap-0 overflow-hidden py-0"
-                        style="--animate-duration: 0.5s"
-                    >
-                        <div
-                            class="flex items-center justify-between gap-2 border-b px-4 py-3"
-                        >
-                            <div class="space-y-0.5">
-                                <h2 class="text-sm font-semibold">Fields</h2>
-                                <p class="text-xs text-muted-foreground">
-                                    {{
-                                        canReorder
-                                            ? 'Drag a field to reorder it, or drop it on a heading to move it to that section.'
-                                            : 'The order patients and staff see these questions in.'
-                                    }}
-                                </p>
-                            </div>
-                            <Spinner v-if="reordering" class="shrink-0" />
-                        </div>
-
+                <div class="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem]">
+                    <!-- The canvas: the form as it is actually rendered. -->
+                    <div class="space-y-4">
                         <div
                             v-if="definitionLoading && !definition"
-                            class="space-y-3 p-4"
+                            class="space-y-4"
                         >
                             <Skeleton
-                                v-for="row in 7"
+                                v-for="row in 3"
                                 :key="row"
-                                class="h-11"
+                                class="h-44"
                             />
                         </div>
 
-                        <div v-else class="divide-y">
-                            <section
-                                v-for="section in sections"
-                                :key="section.name"
+                        <template v-else>
+                            <Card
+                                v-for="(section, index) in sections"
+                                :key="section.id"
+                                :class="
+                                    cn(
+                                        'animate__animated animate__fadeInUp gap-0 overflow-hidden py-0 transition-colors',
+                                        selectedSection?.id === section.id &&
+                                            'border-teal-600 ring-2 ring-teal-600',
+                                        draggingSectionId === section.id &&
+                                            'opacity-50',
+                                    )
+                                "
+                                style="--animate-duration: 0.4s"
+                                @dragover.prevent
+                                @drop.prevent="dropOnSection($event, section)"
                             >
-                                <h3
-                                    class="border-b bg-muted/60 px-4 py-2 text-xs font-medium text-muted-foreground"
-                                    @dragover.prevent
-                                    @drop.prevent="dropOnSection(section.name)"
+                                <div
+                                    class="flex items-center gap-2 border-b bg-muted/60 px-3 py-2"
                                 >
-                                    {{ section.name }}
-                                </h3>
-                                <ul class="divide-y">
-                                    <li
-                                        v-for="field in section.fields"
-                                        :key="field.id"
-                                        :draggable="canReorder"
-                                        :class="
-                                            cn(
-                                                'flex items-center gap-3 px-3 py-2.5 transition-colors',
-                                                draggingId === field.id &&
-                                                    'opacity-50',
-                                                canReorder &&
-                                                    'hover:bg-accent/40',
-                                            )
+                                    <!-- The grip is the handle, not the whole
+                                         header: the header is mostly buttons,
+                                         and a button swallows the drag. -->
+                                    <span
+                                        v-if="canReorder"
+                                        draggable="true"
+                                        role="button"
+                                        tabindex="-1"
+                                        :aria-label="`Drag to reorder ${section.name}`"
+                                        class="shrink-0 cursor-grab p-0.5 text-muted-foreground"
+                                        @dragstart="
+                                            startSectionDrag($event, section)
                                         "
-                                        @dragstart="startDrag($event, field)"
-                                        @dragend="draggingId = null"
-                                        @dragover.prevent
-                                        @drop.prevent="dropOnField(field)"
+                                        @dragend="draggingSectionId = null"
                                     >
                                         <GripVertical
-                                            v-if="canReorder"
-                                            class="size-4 shrink-0 cursor-grab text-muted-foreground"
+                                            class="size-4"
                                             aria-hidden="true"
                                         />
-                                        <div class="min-w-0 flex-1">
-                                            <p
-                                                class="flex flex-wrap items-center gap-1.5 text-sm font-medium"
-                                            >
-                                                {{ field.label }}
-                                                <Badge
-                                                    v-if="field.is_built_in"
-                                                    variant="secondary"
-                                                    class="gap-1 font-normal"
-                                                >
-                                                    <Lock class="size-3" />
-                                                    Built-in
-                                                </Badge>
-                                                <Badge
-                                                    v-if="field.is_required"
-                                                    variant="outline"
-                                                    class="font-normal"
-                                                >
-                                                    Required
-                                                </Badge>
-                                            </p>
-                                            <p
-                                                class="flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
-                                            >
-                                                <span
-                                                    class="font-mono text-xs"
-                                                    >{{ field.key }}</span
-                                                >
-                                                <span aria-hidden="true"
-                                                    >·</span
-                                                >
-                                                <span>{{
-                                                    patientFormFieldTypeLabels[
-                                                        field.type
-                                                    ]
-                                                }}</span>
-                                            </p>
-                                        </div>
-
-                                        <DropdownMenu
-                                            v-if="
-                                                canEditFields ||
-                                                canReorder ||
-                                                (canRemoveFields &&
-                                                    !field.is_built_in)
-                                            "
+                                    </span>
+                                    <button
+                                        type="button"
+                                        class="min-w-0 flex-1 text-left"
+                                        :aria-pressed="
+                                            selectedSection?.id === section.id
+                                        "
+                                        @click="selectSection(section)"
+                                    >
+                                        <span
+                                            class="block truncate text-sm font-semibold"
                                         >
-                                            <DropdownMenuTrigger as-child>
-                                                <Button
-                                                    variant="ghost"
-                                                    size="icon"
-                                                    class="size-8 shrink-0"
-                                                    :aria-label="`Actions for ${field.label}`"
-                                                >
-                                                    <MoreHorizontal />
-                                                </Button>
-                                            </DropdownMenuTrigger>
-                                            <DropdownMenuContent align="end">
+                                            {{ section.name }}
+                                        </span>
+                                        <span
+                                            class="block truncate text-xs text-muted-foreground"
+                                        >
+                                            {{
+                                                section.description ||
+                                                `${section.fields.length} ${section.fields.length === 1 ? 'question' : 'questions'}`
+                                            }}
+                                        </span>
+                                    </button>
+
+                                    <Button
+                                        v-if="canAddFields"
+                                        size="sm"
+                                        variant="ghost"
+                                        class="shrink-0"
+                                        @click="addQuestion(section.id)"
+                                    >
+                                        <Plus />
+                                        Question
+                                    </Button>
+
+                                    <DropdownMenu
+                                        v-if="
+                                            canEditSections ||
+                                            canReorder ||
+                                            canRemoveSections
+                                        "
+                                    >
+                                        <DropdownMenuTrigger as-child>
+                                            <Button
+                                                variant="ghost"
+                                                size="icon"
+                                                class="size-8 shrink-0"
+                                                :aria-label="`Actions for ${section.name}`"
+                                            >
+                                                <MoreHorizontal />
+                                            </Button>
+                                        </DropdownMenuTrigger>
+                                        <DropdownMenuContent align="end">
+                                            <DropdownMenuItem
+                                                v-if="canEditSections"
+                                                @select="selectSection(section)"
+                                            >
+                                                <Settings2 />
+                                                Rename
+                                            </DropdownMenuItem>
+                                            <DropdownMenuItem
+                                                v-if="canReorder"
+                                                :disabled="index === 0"
+                                                @select="
+                                                    nudgeSection(section, -1)
+                                                "
+                                            >
+                                                <ArrowUp />
+                                                Move up
+                                            </DropdownMenuItem>
+                                            <DropdownMenuItem
+                                                v-if="canReorder"
+                                                :disabled="
+                                                    index ===
+                                                    sections.length - 1
+                                                "
+                                                @select="
+                                                    nudgeSection(section, 1)
+                                                "
+                                            >
+                                                <ArrowDown />
+                                                Move down
+                                            </DropdownMenuItem>
+                                            <template v-if="canRemoveSections">
+                                                <DropdownMenuSeparator />
                                                 <DropdownMenuItem
-                                                    v-if="canEditFields"
-                                                    @select="openField(field)"
-                                                >
-                                                    <Pencil />
-                                                    Edit
-                                                </DropdownMenuItem>
-                                                <DropdownMenuItem
-                                                    v-if="canReorder"
-                                                    :disabled="
-                                                        indexOf(field) === 0
-                                                    "
-                                                    @select="move(field, -1)"
-                                                >
-                                                    <ArrowUp />
-                                                    Move up
-                                                </DropdownMenuItem>
-                                                <DropdownMenuItem
-                                                    v-if="canReorder"
-                                                    :disabled="
-                                                        indexOf(field) ===
-                                                        fields.length - 1
-                                                    "
-                                                    @select="move(field, 1)"
-                                                >
-                                                    <ArrowDown />
-                                                    Move down
-                                                </DropdownMenuItem>
-                                                <DropdownMenuItem
-                                                    v-if="
-                                                        canRemoveFields &&
-                                                        !field.is_built_in
-                                                    "
                                                     variant="destructive"
+                                                    :disabled="
+                                                        sections.length < 2
+                                                    "
                                                     @select="
-                                                        confirmRemove(field)
+                                                        confirmRemoveSection(
+                                                            section,
+                                                        )
                                                     "
                                                 >
                                                     <Trash2 />
-                                                    Remove
+                                                    Remove section
                                                 </DropdownMenuItem>
-                                            </DropdownMenuContent>
-                                        </DropdownMenu>
-                                    </li>
-                                </ul>
-                            </section>
-                        </div>
-                    </Card>
-
-                    <Card
-                        class="animate__animated animate__fadeInUp h-fit lg:sticky lg:top-6"
-                        style="--animate-duration: 0.5s"
-                    >
-                        <CardHeader>
-                            <CardTitle>Live preview</CardTitle>
-                            <CardDescription>
-                                The form as a patient sees it. Nothing here can
-                                be typed in — it is drawn from the definition on
-                                the left.
-                            </CardDescription>
-                        </CardHeader>
-                        <CardContent>
-                            <div
-                                v-if="definitionLoading && !definition"
-                                class="space-y-4"
-                            >
-                                <Skeleton
-                                    v-for="row in 5"
-                                    :key="row"
-                                    class="h-14"
-                                />
-                            </div>
-                            <fieldset v-else disabled class="grid gap-6">
-                                <legend class="sr-only">
-                                    Preview of the patient form
-                                </legend>
-                                <div
-                                    v-for="section in sections"
-                                    :key="section.name"
-                                    class="grid gap-4"
-                                >
-                                    <h4
-                                        class="border-b pb-1 text-sm font-semibold tracking-tight"
-                                    >
-                                        {{ section.name }}
-                                    </h4>
-                                    <div
-                                        v-for="field in section.fields"
-                                        :key="field.id"
-                                        class="grid gap-2"
-                                    >
-                                        <Label :for="`preview-${field.id}`">
-                                            {{ field.label }}
-                                            <span
-                                                v-if="field.is_required"
-                                                class="text-red-600 dark:text-red-500"
-                                                aria-hidden="true"
-                                                >*</span
-                                            >
-                                        </Label>
-
-                                        <Textarea
-                                            v-if="field.type === 'TEXTAREA'"
-                                            :id="`preview-${field.id}`"
-                                            rows="3"
-                                            :placeholder="
-                                                field.placeholder ?? ''
-                                            "
-                                        />
-                                        <DatePicker
-                                            v-else-if="field.type === 'DATE'"
-                                            :id="`preview-${field.id}`"
-                                            disabled
-                                            :placeholder="
-                                                field.placeholder ||
-                                                'Pick a date'
-                                            "
-                                        />
-                                        <Select
-                                            v-else-if="field.type === 'SELECT'"
-                                            disabled
-                                        >
-                                            <SelectTrigger
-                                                :id="`preview-${field.id}`"
-                                                class="w-full"
-                                            >
-                                                <SelectValue
-                                                    :placeholder="
-                                                        field.placeholder ||
-                                                        'Choose one'
-                                                    "
-                                                />
-                                            </SelectTrigger>
-                                            <SelectContent>
-                                                <SelectItem
-                                                    v-for="option in field.options"
-                                                    :key="option"
-                                                    :value="option"
-                                                >
-                                                    {{ option }}
-                                                </SelectItem>
-                                            </SelectContent>
-                                        </Select>
-                                        <div
-                                            v-else-if="field.type === 'RADIO'"
-                                            class="grid gap-1.5"
-                                        >
-                                            <label
-                                                v-for="option in field.options"
-                                                :key="option"
-                                                class="flex items-center gap-2 text-sm"
-                                            >
-                                                <input
-                                                    type="radio"
-                                                    :name="`preview-${field.id}`"
-                                                    class="size-4 accent-teal-600"
-                                                />
-                                                {{ option }}
-                                            </label>
-                                        </div>
-                                        <div
-                                            v-else-if="
-                                                field.type === 'MULTISELECT'
-                                            "
-                                            class="grid gap-1.5"
-                                        >
-                                            <span
-                                                v-for="option in field.options"
-                                                :key="option"
-                                                class="flex items-center gap-2 text-sm"
-                                            >
-                                                <Checkbox />
-                                                {{ option }}
-                                            </span>
-                                        </div>
-                                        <span
-                                            v-else-if="
-                                                field.type === 'CHECKBOX'
-                                            "
-                                            class="flex items-center gap-2 text-sm"
-                                        >
-                                            <Checkbox
-                                                :id="`preview-${field.id}`"
-                                            />
-                                            {{
-                                                field.placeholder || field.label
-                                            }}
-                                        </span>
-                                        <Input
-                                            v-else
-                                            :id="`preview-${field.id}`"
-                                            :type="previewInputType(field.type)"
-                                            :placeholder="
-                                                field.placeholder ?? ''
-                                            "
-                                        />
-
-                                        <p
-                                            v-if="field.help_text"
-                                            class="text-xs text-muted-foreground"
-                                        >
-                                            {{ field.help_text }}
-                                        </p>
-                                    </div>
+                                            </template>
+                                        </DropdownMenuContent>
+                                    </DropdownMenu>
                                 </div>
-                            </fieldset>
-                        </CardContent>
+
+                                <div class="p-3">
+                                    <div
+                                        v-if="section.fields.length"
+                                        class="grid grid-cols-12 gap-3"
+                                    >
+                                        <div
+                                            v-for="field in section.fields"
+                                            :key="field.id"
+                                            :class="widthClass(field.width)"
+                                            :draggable="canReorder"
+                                            @dragstart.stop="
+                                                startFieldDrag($event, field)
+                                            "
+                                            @dragend.stop="
+                                                draggingFieldId = null
+                                            "
+                                            @dragover.prevent
+                                            @drop.prevent.stop="
+                                                dropOnField($event, field)
+                                            "
+                                        >
+                                            <div
+                                                role="button"
+                                                tabindex="0"
+                                                :aria-pressed="
+                                                    selectedField?.id ===
+                                                    field.id
+                                                "
+                                                :aria-label="`Edit ${field.label}`"
+                                                :class="
+                                                    cn(
+                                                        'group relative h-full rounded-lg border bg-card p-3 text-left transition-colors',
+                                                        selectedField?.id ===
+                                                            field.id
+                                                            ? 'border-teal-600 ring-2 ring-teal-600'
+                                                            : 'hover:bg-accent/40',
+                                                        draggingFieldId ===
+                                                            field.id &&
+                                                            'opacity-50',
+                                                    )
+                                                "
+                                                @click="selectField(field)"
+                                                @keydown.enter.prevent="
+                                                    selectField(field)
+                                                "
+                                                @keydown.space.prevent="
+                                                    selectField(field)
+                                                "
+                                            >
+                                                <!-- The real control, so the canvas is the preview. -->
+                                                <div
+                                                    class="pointer-events-none"
+                                                >
+                                                    <DynamicFormField
+                                                        :field="field"
+                                                        disabled
+                                                    />
+                                                </div>
+
+                                                <div
+                                                    class="mt-2 flex flex-wrap items-center gap-1.5"
+                                                >
+                                                    <Badge
+                                                        variant="outline"
+                                                        class="font-mono text-[10px] font-normal"
+                                                    >
+                                                        {{ field.key }}
+                                                    </Badge>
+                                                    <Badge
+                                                        v-if="field.is_built_in"
+                                                        variant="secondary"
+                                                        class="gap-1 text-[10px] font-normal"
+                                                    >
+                                                        <Lock class="size-3" />
+                                                        Built-in
+                                                    </Badge>
+                                                    <Badge
+                                                        v-if="field.is_required"
+                                                        variant="outline"
+                                                        class="text-[10px] font-normal"
+                                                    >
+                                                        Required
+                                                    </Badge>
+                                                </div>
+
+                                                <DropdownMenu
+                                                    v-if="
+                                                        canReorder ||
+                                                        (canRemoveFields &&
+                                                            !field.is_built_in)
+                                                    "
+                                                >
+                                                    <DropdownMenuTrigger
+                                                        as-child
+                                                    >
+                                                        <Button
+                                                            variant="ghost"
+                                                            size="icon"
+                                                            class="absolute top-1 right-1 size-7 opacity-0 transition-opacity group-hover:opacity-100 focus-visible:opacity-100"
+                                                            :aria-label="`Actions for ${field.label}`"
+                                                            @click.stop
+                                                        >
+                                                            <MoreHorizontal />
+                                                        </Button>
+                                                    </DropdownMenuTrigger>
+                                                    <DropdownMenuContent
+                                                        align="end"
+                                                    >
+                                                        <DropdownMenuItem
+                                                            v-if="canReorder"
+                                                            @select="
+                                                                nudgeField(
+                                                                    field,
+                                                                    -1,
+                                                                )
+                                                            "
+                                                        >
+                                                            <ArrowUp />
+                                                            Move up
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuItem
+                                                            v-if="canReorder"
+                                                            @select="
+                                                                nudgeField(
+                                                                    field,
+                                                                    1,
+                                                                )
+                                                            "
+                                                        >
+                                                            <ArrowDown />
+                                                            Move down
+                                                        </DropdownMenuItem>
+                                                        <DropdownMenuItem
+                                                            v-if="
+                                                                canRemoveFields &&
+                                                                !field.is_built_in
+                                                            "
+                                                            variant="destructive"
+                                                            @select="
+                                                                confirmRemove(
+                                                                    field,
+                                                                )
+                                                            "
+                                                        >
+                                                            <Trash2 />
+                                                            Remove
+                                                        </DropdownMenuItem>
+                                                    </DropdownMenuContent>
+                                                </DropdownMenu>
+                                            </div>
+                                        </div>
+                                    </div>
+
+                                    <button
+                                        v-else
+                                        type="button"
+                                        class="w-full rounded-lg border border-dashed px-4 py-8 text-center text-sm text-muted-foreground transition-colors hover:bg-accent/40"
+                                        @click="addQuestion(section.id)"
+                                    >
+                                        Nothing here yet. Add the first question
+                                        for “{{ section.name }}”.
+                                    </button>
+                                </div>
+                            </Card>
+
+                            <button
+                                v-if="canAddSections"
+                                type="button"
+                                class="flex w-full items-center justify-center gap-2 rounded-xl border border-dashed py-4 text-sm font-medium text-muted-foreground transition-colors hover:bg-accent/40"
+                                :disabled="addingSection"
+                                @click="addSection"
+                            >
+                                <Spinner v-if="addingSection" />
+                                <SquarePlus v-else class="size-4" />
+                                Add another section
+                            </button>
+                        </template>
+                    </div>
+
+                    <!-- The inspector: whatever is selected, or the palette. -->
+                    <Card class="h-fit gap-0 py-0 xl:sticky xl:top-6">
+                        <div
+                            class="flex items-center justify-between gap-2 border-b px-4 py-3"
+                        >
+                            <h2 class="text-sm font-semibold">
+                                {{
+                                    editingField
+                                        ? selectedField
+                                            ? 'Question'
+                                            : 'New question'
+                                        : selectedSection
+                                          ? 'Section'
+                                          : 'Add a question'
+                                }}
+                            </h2>
+                            <Spinner v-if="reordering" class="shrink-0" />
+                        </div>
+
+                        <div class="p-4">
+                            <FormFieldPanel
+                                v-if="editingField"
+                                :key="
+                                    selectedField
+                                        ? `field-${selectedField.id}`
+                                        : `new-${targetSectionId}-${newFieldType}`
+                                "
+                                :field="selectedField"
+                                :sections="sections"
+                                :default-section-id="targetSectionId"
+                                :default-type="newFieldType"
+                                :can-edit="
+                                    selectedField ? canEditFields : canAddFields
+                                "
+                                @saved="
+                                    (field) => {
+                                        toast.success(`${field.label} saved.`);
+                                        selection = {
+                                            kind: 'field',
+                                            id: field.id,
+                                        };
+                                        refreshDefinition();
+                                    }
+                                "
+                                @cancel="selection = null"
+                                @remove="confirmRemove"
+                            />
+
+                            <div v-else-if="selectedSection" class="grid gap-4">
+                                <FormField
+                                    label="Name"
+                                    for="section-name"
+                                    :error="sectionError ?? undefined"
+                                    hint="The heading patients see above these questions."
+                                >
+                                    <Input
+                                        id="section-name"
+                                        ref="sectionNameInput"
+                                        v-model="sectionDraft.name"
+                                        :disabled="!canEditSections"
+                                    />
+                                </FormField>
+
+                                <FormField
+                                    label="Description"
+                                    for="section-description"
+                                    hint="Optional. A line of guidance printed under the heading."
+                                >
+                                    <Textarea
+                                        id="section-description"
+                                        v-model="sectionDraft.description"
+                                        rows="3"
+                                        :disabled="!canEditSections"
+                                    />
+                                </FormField>
+
+                                <div class="flex flex-wrap gap-2">
+                                    <Button
+                                        v-if="canEditSections"
+                                        :disabled="savingSection"
+                                        @click="saveSection"
+                                    >
+                                        <Spinner v-if="savingSection" />
+                                        Save section
+                                    </Button>
+                                    <Button
+                                        variant="outline"
+                                        @click="selection = null"
+                                    >
+                                        Done
+                                    </Button>
+                                    <Button
+                                        v-if="
+                                            canRemoveSections &&
+                                            sections.length > 1
+                                        "
+                                        variant="ghost"
+                                        class="text-destructive hover:text-destructive"
+                                        @click="
+                                            confirmRemoveSection(
+                                                selectedSection,
+                                            )
+                                        "
+                                    >
+                                        <Trash2 />
+                                        Remove
+                                    </Button>
+                                </div>
+                            </div>
+
+                            <div v-else class="grid gap-3">
+                                <p class="text-xs text-muted-foreground">
+                                    Pick a question type to add to
+                                    <span class="font-medium">{{
+                                        sections.find(
+                                            (section) =>
+                                                section.id === targetSectionId,
+                                        )?.name ?? 'the form'
+                                    }}</span
+                                    >, or click anything on the canvas to edit
+                                    it.
+                                </p>
+
+                                <div class="grid grid-cols-2 gap-2">
+                                    <Button
+                                        v-for="[type, label] in paletteTypes"
+                                        :key="type"
+                                        variant="outline"
+                                        size="sm"
+                                        class="justify-start font-normal"
+                                        :disabled="
+                                            !canAddFields ||
+                                            targetSectionId === null
+                                        "
+                                        @click="
+                                            addQuestion(targetSectionId, type)
+                                        "
+                                    >
+                                        <Plus />
+                                        {{ label }}
+                                    </Button>
+                                </div>
+
+                                <p
+                                    class="border-t pt-3 text-xs text-muted-foreground"
+                                >
+                                    {{ fieldCount }}
+                                    {{
+                                        fieldCount === 1
+                                            ? 'question'
+                                            : 'questions'
+                                    }}
+                                    across {{ sections.length }}
+                                    {{
+                                        sections.length === 1
+                                            ? 'section'
+                                            : 'sections'
+                                    }}.
+                                    {{
+                                        canReorder
+                                            ? 'Drag a question to move it, or drag a section to reorder the form.'
+                                            : ''
+                                    }}
+                                </p>
+                            </div>
+                        </div>
                     </Card>
                 </div>
             </TabsContent>
@@ -924,9 +1460,9 @@ function previewInputType(type: PatientFormFieldType): string {
             <TabsContent v-if="canSeeHistory" value="history" class="mt-6">
                 <div class="flex flex-col gap-4">
                     <p class="text-sm text-muted-foreground">
-                        Who changed the form and what changed — fields added,
-                        renamed, retyped, moved, removed and restored. Entries
-                        cannot be edited or deleted.
+                        Who changed the form and what changed — sections and
+                        fields added, renamed, retyped, moved, removed and
+                        restored. Entries cannot be edited or deleted.
                     </p>
                     <Card
                         class="animate__animated animate__fadeInUp gap-0 overflow-hidden py-0"
@@ -948,17 +1484,6 @@ function previewInputType(type: PatientFormFieldType): string {
         </Tabs>
     </div>
 
-    <FormFieldDialog
-        v-model:open="fieldDialogOpen"
-        :field="editing"
-        :sections="sectionNames"
-        @saved="
-            (field) => {
-                toast.success(`${field.label} saved.`);
-                refreshDefinition();
-            }
-        "
-    />
     <FormImportWizard
         v-if="canImport"
         v-model:open="importOpen"
@@ -978,5 +1503,13 @@ function previewInputType(type: PatientFormFieldType): string {
         confirm-label="Remove"
         :processing="removeProcessing"
         @confirm="remove"
+    />
+    <ConfirmDialog
+        v-model:open="removeSectionOpen"
+        :title="`Remove the “${removingSection?.name}” section?`"
+        :description="removeSectionDescription"
+        confirm-label="Remove section"
+        :processing="removeSectionProcessing"
+        @confirm="removeSection"
     />
 </template>

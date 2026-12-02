@@ -6,6 +6,7 @@ use App\Models\ClinicUser;
 use App\Models\Patient;
 use App\Models\PatientFieldValue;
 use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use Laravel\Sanctum\Sanctum;
 
 /**
@@ -47,16 +48,19 @@ test('every clinic starts with the nine built-in fields, in order', function () 
 
 test('an admin adds a custom field and the patient API starts accepting it', function () {
     $admin = ClinicUser::factory()->admin()->create();
+    $medical = PatientFormSection::factory()->for($admin->clinic)->create(['name' => 'Medical', 'position' => 3]);
     Sanctum::actingAs($admin->user);
 
     $this->postJson(route('clinic.patient-form.fields.store', $admin->clinic_id), [
         'label' => 'Blood type',
         'type' => 'SELECT',
         'options' => ['A+', 'O-'],
-        'section' => 'Medical',
+        'section_id' => $medical->id,
         'is_required' => true,
     ])->assertCreated()
         ->assertJsonPath('data.key', 'blood_type')
+        ->assertJsonPath('data.section_id', $medical->id)
+        ->assertJsonPath('data.section', 'Medical')
         ->assertJsonPath('data.is_built_in', false);
 
     $this->postJson(route('clinic.patients.store', $admin->clinic_id), [
@@ -249,6 +253,7 @@ test('keys are unique, well formed and never collide with a reserved name', func
 
 test('the form can be rearranged and regrouped in one request', function () {
     $admin = ClinicUser::factory()->admin()->create();
+    $destination = $admin->clinic->patientFormSections()->where('name', 'Notes')->sole();
     $fields = $admin->clinic->patientFormFields()->inFormOrder()->get();
     Sanctum::actingAs($admin->user);
 
@@ -256,9 +261,12 @@ test('the form can be rearranged and regrouped in one request', function () {
         'order' => $fields->reverse()->values()->map(fn (PatientFormField $field, int $index): array => [
             'id' => $field->id,
             'position' => $index,
-            'section' => 'Everything',
+            'section_id' => $destination->id,
         ])->all(),
-    ])->assertOk()->assertJsonPath('data.sections.0.name', 'Everything');
+    ])->assertOk()
+        ->assertJsonCount(9, 'data.sections.2.fields')
+        // The two headings everything was dragged out of are still drawn.
+        ->assertJsonCount(0, 'data.sections.0.fields');
 
     $this->getJson(route('clinic.patient-form.fields.index', $admin->clinic_id))
         ->assertOk()
@@ -270,14 +278,25 @@ test('the form can be rearranged and regrouped in one request', function () {
 
 test('the form definition comes back grouped into its sections', function () {
     $admin = ClinicUser::factory()->admin()->create();
+    $personal = $admin->clinic->patientFormSections()->where('name', 'Personal details')->sole();
     Sanctum::actingAs($admin->user);
 
     $this->getJson(route('clinic.patient-form.show', $admin->clinic_id))
         ->assertOk()
+        ->assertJsonCount(3, 'data.sections')
+        ->assertJsonPath('data.sections.0.id', $personal->id)
         ->assertJsonPath('data.sections.0.name', 'Personal details')
         ->assertJsonCount(5, 'data.sections.0.fields')
         ->assertJsonPath('data.sections.1.name', 'Contact')
-        ->assertJsonCount(9, 'data.fields');
+        ->assertJsonPath('data.sections.2.name', 'Notes')
+        ->assertJsonCount(9, 'data.fields')
+        // A field names the heading row it belongs to as well as its name,
+        // and how much of a row it takes.
+        ->assertJsonPath('data.fields.0.section_id', $personal->id)
+        ->assertJsonPath('data.fields.0.section', 'Personal details')
+        ->assertJsonPath('data.fields.0.width', 'third')
+        ->assertJsonPath('data.fields.8.section', 'Notes')
+        ->assertJsonPath('data.fields.8.width', 'full');
 });
 
 test('changes to the form are written to the activity log', function () {

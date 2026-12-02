@@ -34,6 +34,7 @@ class PatientFormFieldController extends Controller
         ]);
 
         $fields = $clinic->patientFormFields()
+            ->with('patientFormSection')
             ->when(($filters['state'] ?? 'active') === 'archived', fn ($query) => $query->onlyTrashed())
             ->when(($filters['state'] ?? 'active') === 'all', fn ($query) => $query->withTrashed())
             ->inFormOrder()

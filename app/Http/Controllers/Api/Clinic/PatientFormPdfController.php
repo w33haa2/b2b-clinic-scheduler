@@ -5,7 +5,7 @@ namespace App\Http\Controllers\Api\Clinic;
 use App\Http\Controllers\Controller;
 use App\Models\Clinic;
 use App\Models\Patient;
-use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use App\Support\ActivityLogger;
 use App\Support\PatientFormSchema;
 use BackedEnum;
@@ -63,13 +63,14 @@ class PatientFormPdfController extends Controller
     }
 
     /**
-     * The form grouped into the sections it prints in.
+     * The sections the form prints in, each with its fields. Sections with
+     * nothing in them are left out: a heading over blank paper is noise.
      *
-     * @return Collection<string, Collection<int, PatientFormField>>
+     * @return Collection<int, PatientFormSection>
      */
     private function sections(Clinic $clinic): Collection
     {
-        return $this->schema->fieldsFor($clinic)->groupBy('section');
+        return $this->schema->filledSectionsFor($clinic);
     }
 
     /**

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 use App\Enums\PatientFormFieldType;
+use App\Enums\PatientFormFieldWidth;
 use App\Models\Concerns\RecordsActivity;
 use Database\Factories\PatientFormFieldFactory;
 use Illuminate\Database\Eloquent\Attributes\Fillable;
@@ -37,7 +38,8 @@ use Illuminate\Support\Carbon;
  * @property list<string>|null $options
  * @property array<string, mixed>|null $validation
  * @property bool $is_required
- * @property string $section
+ * @property int $patient_form_section_id
+ * @property PatientFormFieldWidth $width
  * @property int $position
  * @property string|null $patient_column
  * @property Carbon|null $created_at
@@ -46,7 +48,8 @@ use Illuminate\Support\Carbon;
  */
 #[Fillable([
     'key', 'label', 'placeholder', 'help_text', 'patient_form_field_type_id',
-    'options', 'validation', 'is_required', 'section', 'position', 'patient_column',
+    'options', 'validation', 'is_required', 'patient_form_section_id', 'width',
+    'position', 'patient_column',
 ])]
 class PatientFormField extends Model
 {
@@ -62,6 +65,16 @@ class PatientFormField extends Model
     public const ALWAYS_REQUIRED_COLUMNS = ['first_name', 'last_name'];
 
     /**
+     * Mirrors the column defaults, so a field that has not been round-tripped
+     * through the database still has a width to render at.
+     *
+     * @var array<string, mixed>
+     */
+    protected $attributes = [
+        'width' => 'full',
+    ];
+
+    /**
      * Get the attributes that should be cast.
      *
      * @return array<string, string>
@@ -70,6 +83,7 @@ class PatientFormField extends Model
     {
         return [
             'patient_form_field_type_id' => PatientFormFieldType::class,
+            'width' => PatientFormFieldWidth::class,
             'options' => 'array',
             'validation' => 'array',
             'is_required' => 'boolean',
@@ -86,11 +100,28 @@ class PatientFormField extends Model
     }
 
     /**
+     * @return BelongsTo<PatientFormSection, $this>
+     */
+    public function patientFormSection(): BelongsTo
+    {
+        return $this->belongsTo(PatientFormSection::class);
+    }
+
+    /**
      * @return HasMany<PatientFieldValue, $this>
      */
     public function patientFieldValues(): HasMany
     {
         return $this->hasMany(PatientFieldValue::class);
+    }
+
+    /**
+     * The heading this field is drawn under, for the surfaces that render
+     * the form by name rather than by row.
+     */
+    public function sectionName(): string
+    {
+        return $this->patientFormSection->name;
     }
 
     /**
@@ -102,14 +133,22 @@ class PatientFormField extends Model
     }
 
     /**
-     * The form in display order.
+     * The form in display order: section by section, and within a section by
+     * the field's own position.
      *
      * @param  Builder<PatientFormField>  $query
      */
     #[Scope]
     protected function inFormOrder(Builder $query): void
     {
-        $query->orderBy('position')->orderBy('id');
+        $query
+            ->orderBy(
+                PatientFormSection::query()
+                    ->select('position')
+                    ->whereColumn('patient_form_sections.id', 'patient_form_fields.patient_form_section_id')
+            )
+            ->orderBy('position')
+            ->orderBy('id');
     }
 
     /**
@@ -152,7 +191,8 @@ class PatientFormField extends Model
      */
     protected function activityAction(string $event, array $changes): string
     {
-        if ($event === 'updated' && array_keys($changes) === ['position']) {
+        // Position and section are where the field sits, not what it asks.
+        if ($event === 'updated' && array_diff(array_keys($changes), ['position', 'patient_form_section_id']) === []) {
             return 'patient_form_field.moved';
         }
 

@@ -3,7 +3,7 @@
 namespace App\Http\Controllers;
 
 use App\Actions\Patients\SubmitPatientForm;
-use App\Http\Resources\PatientFormFieldResource;
+use App\Http\Resources\PatientFormSectionResource;
 use App\Models\PatientFormInvitation;
 use App\Support\PatientFormSchema;
 use BackedEnum;
@@ -76,17 +76,10 @@ class PatientIntakeController extends Controller
      */
     private function formFor(PatientFormInvitation $invitation): array
     {
-        $fields = $this->schema->fieldsFor($invitation->clinic);
-
         return [
-            'sections' => $fields
-                ->groupBy('section')
-                ->map(fn ($sectionFields, string $section): array => [
-                    'name' => $section,
-                    'fields' => PatientFormFieldResource::collection($sectionFields->values())->resolve(),
-                ])
-                ->values()
-                ->all(),
+            'sections' => PatientFormSectionResource::collection(
+                $this->schema->filledSectionsFor($invitation->clinic),
+            )->resolve(),
         ];
     }
 

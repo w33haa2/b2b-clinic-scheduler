@@ -3,8 +3,10 @@
 namespace App\Http\Requests\Clinic;
 
 use App\Enums\PatientFormFieldType;
+use App\Enums\PatientFormFieldWidth;
 use App\Models\Clinic;
 use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use Illuminate\Contracts\Validation\ValidationRule;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Str;
@@ -76,7 +78,12 @@ class PatientFormFieldRequest extends FormRequest
             'options' => ['sometimes', 'array', 'max:50'],
             'options.*' => ['string', 'distinct', 'max:100'],
             'is_required' => ['sometimes', 'boolean'],
-            'section' => ['sometimes', 'string', 'max:255'],
+            'section_id' => [
+                'sometimes',
+                'integer',
+                Rule::exists('patient_form_sections', 'id')->where('clinic_id', $this->clinic()->id),
+            ],
+            'width' => ['sometimes', Rule::enum(PatientFormFieldWidth::class)],
             'validation' => ['sometimes', 'nullable', 'array:max_length,min,max'],
             'validation.max_length' => ['sometimes', 'nullable', 'integer', 'min:1', 'max:65535'],
             'validation.min' => ['sometimes', 'nullable', 'numeric'],
@@ -96,6 +103,7 @@ class PatientFormFieldRequest extends FormRequest
             'key.regex' => __('A key starts with a letter and uses only lower-case letters, numbers and underscores.'),
             'key.unique' => __('Another field on this form already uses that key.'),
             'key.not_in' => __('That key is reserved. Choose another one.'),
+            'section_id.exists' => __('That section is not on this form.'),
         ];
     }
 
@@ -169,7 +177,7 @@ class PatientFormFieldRequest extends FormRequest
      */
     public function fieldAttributes(): array
     {
-        $attributes = $this->safe()->except(['type', 'confirm']);
+        $attributes = $this->safe()->except(['type', 'confirm', 'section_id']);
 
         if ($this->filled('type')) {
             $attributes['patient_form_field_type_id'] = PatientFormFieldType::fromCode($this->string('type')->toString());
@@ -177,6 +185,14 @@ class PatientFormFieldRequest extends FormRequest
             if (! $attributes['patient_form_field_type_id']->hasOptions()) {
                 $attributes['options'] = null;
             }
+        }
+
+        if ($this->filled('section_id')) {
+            $attributes['patient_form_section_id'] = $this->integer('section_id');
+        } elseif ($this->isMethod('POST')) {
+            // A field has to sit somewhere, so one that arrives without a
+            // section joins the first one on the form.
+            $attributes['patient_form_section_id'] = PatientFormSection::firstFor($this->clinic())->id;
         }
 
         return $attributes;

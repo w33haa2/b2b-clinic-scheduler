@@ -193,6 +193,16 @@ class Clinic extends Model
     }
 
     /**
+     * The headings the clinic's patient form is divided into.
+     *
+     * @return HasMany<PatientFormSection, $this>
+     */
+    public function patientFormSections(): HasMany
+    {
+        return $this->hasMany(PatientFormSection::class);
+    }
+
+    /**
      * The inputs on the clinic's patient form.
      *
      * @return HasMany<PatientFormField, $this>

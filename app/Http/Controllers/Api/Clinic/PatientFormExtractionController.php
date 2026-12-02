@@ -7,6 +7,7 @@ use App\Enums\PatientFormFieldType;
 use App\Http\Controllers\Controller;
 use App\Http\Resources\PatientFormFieldResource;
 use App\Models\Clinic;
+use App\Models\PatientFormSection;
 use App\Support\FormExtraction\FormExtractor;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
@@ -74,11 +75,31 @@ class PatientFormExtractionController extends Controller
             'label' => $field['label'],
             'patient_form_field_type_id' => PatientFormFieldType::fromCode($field['type']),
             'options' => PatientFormFieldType::fromCode($field['type'])->hasOptions() ? ($field['options'] ?? []) : null,
-            'section' => $field['section'] ?? 'Patient details',
+            'patient_form_section_id' => $this->sectionFor($clinic, $field['section'] ?? null)->id,
             'is_required' => $field['is_required'] ?? false,
             'help_text' => $field['help_text'] ?? null,
         ], $data['fields'])));
 
         return PatientFormFieldResource::collection(collect($created));
+    }
+
+    /**
+     * The heading an imported field belongs under. A printed form names its
+     * own sections, so one the clinic does not have yet is created rather
+     * than flattened into the first.
+     */
+    private function sectionFor(Clinic $clinic, ?string $name): PatientFormSection
+    {
+        if ($name === null || trim($name) === '') {
+            return PatientFormSection::firstFor($clinic);
+        }
+
+        $name = trim($name);
+
+        /** @var PatientFormSection */
+        return $clinic->patientFormSections()->firstOrCreate(
+            ['name' => $name],
+            ['position' => (int) $clinic->patientFormSections()->max('position') + 1],
+        );
     }
 }

@@ -4,6 +4,7 @@ namespace App\Support;
 
 use App\Models\Clinic;
 use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use Illuminate\Support\Collection;
 use Illuminate\Validation\Rule;
 
@@ -38,7 +39,35 @@ class PatientFormSchema
      */
     public function fieldsFor(Clinic $clinic): Collection
     {
-        return $clinic->patientFormFields()->inFormOrder()->get();
+        // The heading comes along: every resource prints its name, and one
+        // query beats one per field.
+        return $clinic->patientFormFields()->with('patientFormSection')->inFormOrder()->get();
+    }
+
+    /**
+     * The clinic's sections, in display order, each with its fields loaded.
+     *
+     * Empty sections are included: the builder draws one the moment it is
+     * created, and the surfaces that only render the form skip them.
+     *
+     * @return Collection<int, PatientFormSection>
+     */
+    public function sectionsFor(Clinic $clinic): Collection
+    {
+        return $clinic->patientFormSections()->with('patientFormFields')->inFormOrder()->get();
+    }
+
+    /**
+     * The clinic's sections with at least one field in them — what the
+     * patient, the intake page and the printed form actually see.
+     *
+     * @return Collection<int, PatientFormSection>
+     */
+    public function filledSectionsFor(Clinic $clinic): Collection
+    {
+        return $this->sectionsFor($clinic)
+            ->filter(fn (PatientFormSection $section): bool => $section->patientFormFields->isNotEmpty())
+            ->values();
     }
 
     /**

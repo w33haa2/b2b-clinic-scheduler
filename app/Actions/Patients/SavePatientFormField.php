@@ -3,8 +3,10 @@
 namespace App\Actions\Patients;
 
 use App\Enums\PatientFormFieldType;
+use App\Enums\PatientFormFieldWidth;
 use App\Models\Clinic;
 use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
 
@@ -35,9 +37,12 @@ class SavePatientFormField
     {
         return DB::transaction(function () use ($clinic, $attributes, $field, $confirmed): PatientFormField {
             if ($field === null) {
+                $section = (int) ($attributes['patient_form_section_id'] ?? PatientFormSection::firstFor($clinic)->id);
+                $attributes['patient_form_section_id'] = $section;
+
                 return $clinic->patientFormFields()->create([
-                    ...$attributes,
-                    'position' => $attributes['position'] ?? ((int) $clinic->patientFormFields()->withTrashed()->max('position') + 1),
+                    ...$this->fitWidth($attributes),
+                    'position' => $attributes['position'] ?? $this->nextPositionIn($clinic, $section),
                     // Only the seeder creates built-in fields.
                     'patient_column' => null,
                 ]);
@@ -45,10 +50,60 @@ class SavePatientFormField
 
             $attributes = $this->guard($field, $attributes, $confirmed);
 
-            $field->update($attributes);
+            $field->update($this->fitWidth($attributes, $field));
 
             return $field;
         });
+    }
+
+    /**
+     * The next free slot at the bottom of a section, so a new field lands
+     * under the ones already there rather than at the top of the form.
+     */
+    private function nextPositionIn(Clinic $clinic, int $sectionId): int
+    {
+        return (int) $clinic->patientFormFields()
+            ->withTrashed()
+            ->where('patient_form_section_id', $sectionId)
+            ->max('position') + 1;
+    }
+
+    /**
+     * Keep the width honest. A long answer, a checklist or a set of radio
+     * buttons needs the whole row whatever the caller asked for.
+     *
+     * @param  array<string, mixed>  $attributes
+     * @return array<string, mixed>
+     */
+    private function fitWidth(array $attributes, ?PatientFormField $field = null): array
+    {
+        $type = $attributes['patient_form_field_type_id'] ?? null;
+
+        if (! $type instanceof PatientFormFieldType && $field !== null) {
+            $type = $field->patient_form_field_type_id;
+        }
+
+        if (! $type instanceof PatientFormFieldType) {
+            return $attributes;
+        }
+
+        $width = $attributes['width'] ?? null;
+
+        if ($width === null && $field !== null) {
+            $width = $field->width;
+        }
+
+        $width = match (true) {
+            $width instanceof PatientFormFieldWidth => $width,
+            is_string($width) => PatientFormFieldWidth::tryFrom($width) ?? PatientFormFieldWidth::Full,
+            default => PatientFormFieldWidth::Full,
+        };
+
+        $attributes['width'] = in_array($width, PatientFormFieldWidth::availableFor($type), true)
+            ? $width
+            : PatientFormFieldWidth::Full;
+
+        return $attributes;
     }
 
     /**
@@ -191,7 +246,6 @@ class SavePatientFormField
     {
         return DB::transaction(function () use ($clinic, $fields): array {
             $taken = $clinic->patientFormFields()->withTrashed()->pluck('key')->all();
-            $position = (int) $clinic->patientFormFields()->withTrashed()->max('position');
             $created = [];
 
             foreach ($fields as $attributes) {
@@ -200,7 +254,9 @@ class SavePatientFormField
                 }
 
                 $taken[] = $attributes['key'];
-                $created[] = $this->handle($clinic, [...$attributes, 'position' => ++$position]);
+                // No position: each one lands at the bottom of its own
+                // section, which handle() works out as it goes.
+                $created[] = $this->handle($clinic, $attributes);
             }
 
             if ($created === []) {

@@ -99,7 +99,12 @@ export type PatientFormField = {
     options: string[];
     validation: { max_length?: number; min?: number; max?: number };
     is_required: boolean;
+    /** The section row this field sits under. */
+    section_id: number | null;
+    /** That section's name, for the surfaces that only render the form. */
     section: string;
+    width: PatientFormFieldWidth;
+    /** The order within its section, not across the whole form. */
     position: number;
     /** A column on `patients`: it can be renamed, never removed or retyped. */
     is_built_in: boolean;
@@ -110,13 +115,20 @@ export type PatientFormField = {
     updated_at: string;
 };
 
+/** How much of a row a field takes, so a long form is not one tall column. */
+export type PatientFormFieldWidth = 'full' | 'half' | 'third';
+
 export type PatientFormSection = {
+    id: number;
     name: string;
+    description: string | null;
+    position: number;
     fields: PatientFormField[];
 };
 
 export type PatientForm = {
     clinic: { id: number; name: string };
+    /** Every section, including ones with no fields in them yet. */
     sections: PatientFormSection[];
     fields: PatientFormField[];
 };

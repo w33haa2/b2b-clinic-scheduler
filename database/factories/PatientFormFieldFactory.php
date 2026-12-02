@@ -3,8 +3,10 @@
 namespace Database\Factories;
 
 use App\Enums\PatientFormFieldType;
+use App\Enums\PatientFormFieldWidth;
 use App\Models\Clinic;
 use App\Models\PatientFormField;
+use App\Models\PatientFormSection;
 use Illuminate\Database\Eloquent\Factories\Factory;
 use Illuminate\Support\Str;
 
@@ -34,10 +36,37 @@ class PatientFormFieldFactory extends Factory
             'label' => $label,
             'patient_form_field_type_id' => PatientFormFieldType::Text,
             'is_required' => false,
-            'section' => 'Patient details',
+            'width' => PatientFormFieldWidth::Full,
+            // The clinic's first heading, so a field made on its own still
+            // lands somewhere the form can draw it.
+            'patient_form_section_id' => fn (array $attributes): int => PatientFormSection::firstFor(
+                Clinic::query()->findOrFail((int) $attributes['clinic_id']),
+            )->id,
             'position' => fake()->numberBetween(10, 99),
             'patient_column' => null,
         ];
+    }
+
+    /**
+     * Put the field under a heading of its own.
+     */
+    public function inSection(PatientFormSection|string $section): static
+    {
+        return $this->state(fn (array $attributes): array => [
+            'patient_form_section_id' => $section instanceof PatientFormSection
+                ? $section->id
+                : PatientFormSection::firstOrCreate(
+                    ['clinic_id' => $attributes['clinic_id'], 'name' => $section],
+                )->id,
+        ]);
+    }
+
+    /**
+     * Make it share a row with its neighbours.
+     */
+    public function width(PatientFormFieldWidth $width): static
+    {
+        return $this->state(['width' => $width]);
     }
 
     /**

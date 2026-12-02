@@ -144,6 +144,17 @@ test('the confirmed suggestions are added, skipping the ones already on the form
     expect($admin->clinic->patientFormFields()->count())->toBe(11);
     // The built-in field kept its own label.
     expect($admin->clinic->patientFormFields()->where('key', 'last_name')->value('label'))->toBe('Last name');
+
+    // A printed form names its own headings, so one the clinic does not have
+    // becomes a section of its own rather than being flattened into the first.
+    $medical = $admin->clinic->patientFormSections()->where('name', 'Medical')->sole();
+
+    expect($medical->position)->toBe(3)
+        ->and($medical->patientFormFields()->pluck('key')->all())->toBe(['allergies']);
+
+    // The one that named no heading joined the first on the form.
+    expect($admin->clinic->patientFormFields()->where('key', 'blood_type')->value('patient_form_section_id'))
+        ->toBe($admin->clinic->patientFormSections()->where('name', 'Personal details')->value('id'));
 });
 
 test('adding only fields the form already has is refused', function () {

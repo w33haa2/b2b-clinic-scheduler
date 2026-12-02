@@ -20,6 +20,7 @@ use App\Http\Controllers\Api\Clinic\PatientFormExtractionController;
 use App\Http\Controllers\Api\Clinic\PatientFormFieldController;
 use App\Http\Controllers\Api\Clinic\PatientFormInvitationController;
 use App\Http\Controllers\Api\Clinic\PatientFormPdfController;
+use App\Http\Controllers\Api\Clinic\PatientFormSectionController;
 use App\Http\Controllers\Api\Clinic\PatientHistoryController;
 use App\Http\Controllers\Api\Clinic\PatientProgressNoteController;
 use App\Http\Controllers\Api\Clinic\PaymentController;
@@ -148,6 +149,10 @@ Route::middleware('auth:sanctum')->group(function () {
                 Route::apiResource('patient-form/fields', PatientFormFieldController::class)
                     ->parameters(['fields' => 'patientFormField'])
                     ->names('patient-form.fields');
+                Route::apiResource('patient-form/sections', PatientFormSectionController::class)
+                    ->only(['index', 'store', 'update', 'destroy'])
+                    ->parameters(['sections' => 'patientFormSection'])
+                    ->names('patient-form.sections');
 
                 Route::apiResource('patient-form-invitations', PatientFormInvitationController::class)
                     ->only(['index', 'store', 'destroy'])

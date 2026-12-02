@@ -13,6 +13,7 @@ use App\Enums\ClinicRoleKey;
 use App\Enums\DiscountTarget;
 use App\Enums\DiscountType;
 use App\Enums\PatientFormFieldType;
+use App\Enums\PatientFormFieldWidth;
 use App\Enums\PaymentStatus;
 use App\Enums\ProgressRating;
 use App\Enums\SessionStatus;
@@ -110,13 +111,18 @@ class DatabaseSeeder extends Seeder
      */
     private function seedPatientModule(Clinic $clinic, ClinicUser $worker, Collection $patients): void
     {
+        $medical = $clinic->patientFormSections()->create([
+            'name' => 'Medical',
+            'position' => (int) $clinic->patientFormSections()->max('position') + 1,
+        ]);
+
         $allergies = $clinic->patientFormFields()->create([
             'key' => 'allergies',
             'label' => 'Allergies',
             'patient_form_field_type_id' => PatientFormFieldType::Textarea,
             'help_text' => 'Medicines, food, anything else.',
-            'section' => 'Medical',
-            'position' => 20,
+            'patient_form_section_id' => $medical->id,
+            'position' => 0,
         ]);
 
         $bloodType = $clinic->patientFormFields()->create([
@@ -124,8 +130,9 @@ class DatabaseSeeder extends Seeder
             'label' => 'Blood type',
             'patient_form_field_type_id' => PatientFormFieldType::Select,
             'options' => ['A+', 'A-', 'B+', 'B-', 'AB+', 'AB-', 'O+', 'O-'],
-            'section' => 'Medical',
-            'position' => 21,
+            'patient_form_section_id' => $medical->id,
+            'width' => PatientFormFieldWidth::Half,
+            'position' => 1,
         ]);
 
         $patients->take(5)->each(function (Patient $patient, int $index) use ($allergies, $bloodType): void {

@@ -16,6 +16,7 @@
         body { font-family: 'DejaVu Sans', sans-serif; font-size: 10.5px; color: #23211d; line-height: 1.5; }
         .muted { color: #6b675e; }
         .accent { color: #1f6f6a; }
+        .note { font-size: 9.5px; color: #6b675e; margin: -4px 0 10px; }
         h1 { font-size: 26px; font-weight: normal; margin: 0 0 2px; letter-spacing: -0.5px; }
         h2 { font-size: 9px; text-transform: uppercase; letter-spacing: 0.8px; color: #6b675e; font-weight: normal;
              margin: 26px 0 10px; padding-bottom: 5px; border-bottom: 1px solid #e4e2dc; }
@@ -52,33 +53,40 @@
         </tr>
     </table>
 
-    @foreach ($sections as $section => $fields)
-        <h2>{{ $section }}</h2>
+    @foreach ($sections as $section)
+        <h2>{{ $section->name }}</h2>
+        @if ($section->description)
+            <div class="note">{{ $section->description }}</div>
+        @endif
         <table>
-            @foreach ($fields as $field)
-                @php $answer = $answers[$field->key] ?? ''; @endphp
+            {{-- Fields carry a width, so narrow ones share a row instead of
+                 each taking a line of their own. --}}
+            @foreach ($section->patientFormFields->chunkWhile(fn ($field, $key, $chunk) => $chunk->sum(fn ($queued) => $queued->width->columns()) + $field->width->columns() <= 12) as $row)
                 <tr>
-                    <td class="field">
-                        <div class="label">
-                            {{ $field->label }}@if ($field->is_required)<span class="required"> *</span>@endif
-                        </div>
-
-                        @if ($field->patient_form_field_type_id->hasOptions() && $isBlank)
-                            <div>
-                                @foreach ($field->options ?? [] as $option)
-                                    <span class="choice">&#9744; {{ $option }}</span>
-                                @endforeach
+                    @foreach ($row as $field)
+                        @php $answer = $answers[$field->key] ?? ''; @endphp
+                        <td class="field" style="width: {{ round($field->width->columns() / 12 * 100) }}%; padding-right: {{ $loop->last ? 0 : 14 }}px;">
+                            <div class="label">
+                                {{ $field->label }}@if ($field->is_required)<span class="required"> *</span>@endif
                             </div>
-                        @else
-                            <div class="answer {{ $answer === '' ? '' : 'filled' }} {{ $field->patient_form_field_type_id->code() === 'TEXTAREA' ? 'box' : '' }}">
-                                {{ $answer }}
-                            </div>
-                        @endif
 
-                        @if ($field->help_text)
-                            <div class="hint">{{ $field->help_text }}</div>
-                        @endif
-                    </td>
+                            @if ($field->patient_form_field_type_id->hasOptions() && $isBlank)
+                                <div>
+                                    @foreach ($field->options ?? [] as $option)
+                                        <span class="choice">&#9744; {{ $option }}</span>
+                                    @endforeach
+                                </div>
+                            @else
+                                <div class="answer {{ $answer === '' ? '' : 'filled' }} {{ $field->patient_form_field_type_id->code() === 'TEXTAREA' ? 'box' : '' }}">
+                                    {{ $answer }}
+                                </div>
+                            @endif
+
+                            @if ($field->help_text)
+                                <div class="hint">{{ $field->help_text }}</div>
+                            @endif
+                        </td>
+                    @endforeach
                 </tr>
             @endforeach
         </table>

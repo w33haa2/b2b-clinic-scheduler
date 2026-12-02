@@ -28,7 +28,11 @@ class PatientFormFieldResource extends JsonResource
             'options' => $this->options ?? [],
             'validation' => $this->validation ?? [],
             'is_required' => $this->is_required,
-            'section' => $this->section,
+            'section_id' => $this->patient_form_section_id,
+            // The heading's name, so the surfaces that only render the form
+            // never have to resolve the row themselves.
+            'section' => $this->sectionName(),
+            'width' => $this->width->value,
             'position' => $this->position,
             // A built-in field is a column on `patients`: it can be renamed
             // and reordered, but never removed or retyped.
